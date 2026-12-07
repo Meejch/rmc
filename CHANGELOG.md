@@ -2,7 +2,7 @@
 
 Alle nennenswerten Änderungen an RMC. Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die Versionen folgen [Semantic Versioning](https://semver.org/lang/de/).
 
-## [Unveröffentlicht]
+## [1.0.2] – 2026-12-07
 
 ### Hinzugefügt
 
@@ -14,6 +14,8 @@ Alle nennenswerten Änderungen an RMC. Das Format folgt [Keep a Changelog](https
 ### Geändert
 
 - `rmc connect <Favorit>` verbindet jetzt über den Launcher. Die bisherige Sitzung ohne Launcher heißt `rmc connect --standalone <Favorit>`.
+- Pfade im persönlichen Ordner zeigt der Launcher als `~/…`.
+- Neue Bilder in der Dokumentation.
 
 ## [1.0.1] – 2026-11-26
 
