@@ -21,7 +21,8 @@ RMC verbindet sich per RDP mit Windows-Rechnern, mit lokalen Konten, mit Konten 
 - **Monitore:** Vollbild über beliebig viele Monitore mit frei wählbarem Primärmonitor, Fenstermodus als verschiebbarer 1:1-Ausschnitt oder skaliert
 - **Geräte:** Ton, Mikrofon und Webcam, Ordner als Laufwerke, Drucker über CUPS, auch nachträglich während der Sitzung
 - **Zwischenablage:** Text, Bilder und Dateien in beide Richtungen, mit Fortschrittsanzeige und Bandbreitengrenze
-- **Launcher:** Favoriten mit Suche und Erreichbarkeitsleuchte, mehrere Verbindungen gleichzeitig, Verlauf, aufbereitete Logs, Einstellungen mit Standardwerten und Ausnahmen je Favorit, Tray
+- **Launcher:** Favoriten mit Suche und Erreichbarkeitsleuchte, mehrere Verbindungen gleichzeitig, Verlauf, aufbereitete Logs, Einstellungen mit Standardwerten und Ausnahmen je Favorit, Tray, Start mit der Anmeldung
+- **Automatisierung:** automatisch verbinden, sobald ein Rechner erreichbar ist; Steuerung von außen mit `rmc connect`, `rmc disconnect` und `rmc status`, z. B. aus Home Assistant
 - **Verbindungsleiste:** Name der Verbindung, Menü für Ton, Mikrofon, Zwischenablage, Laufwerke und Drucker, „Aktiv halten“ gegen den Abwesenheitsstatus, Tastatur-Grab
 - **Datenschutz:** Passwörter und Token nur im Schlüsselbund (KWallet, GNOME Keyring, KeePassXC) oder mit `systemd-creds` verschlüsselt, keine Telemetrie
 

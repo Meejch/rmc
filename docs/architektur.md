@@ -46,6 +46,7 @@ RMC ist eine Rust-Anwendung, die das RDP-Protokoll über **libfreerdp** abwickel
   - Die Sitzung schreibt Statuszeilen in ihr Log („Verbunden:“, „Getrennt:“, Leistenaktionen), der Launcher liest mit.
   - Rückfragen kommen als Zeile `RDPC-CERT …`. Antwort und Passwort gehen über stdin an die Sitzung.
   - Trennen ist ein SIGTERM an den Sitzungsprozess, der die Verbindung dann sauber trennt. Die Windows-Sitzung bleibt bestehen.
+- **Eine Instanz je Benutzer:** Der Launcher lauscht auf einem abstrakten Unix-Socket (`rmc-launcher-<uid>`). Ein zweiter Start schickt `show` und holt das Fenster nach vorn. `rmc connect`, `rmc disconnect` und `rmc status` schicken je eine Befehlszeile und bekommen eine Antwortzeile (`ok`/`err`, bei `status` JSON). Befehle anderer Benutzer weist der Launcher ab (`SO_PEERCRED`).
 
 ## Grafikpfad
 

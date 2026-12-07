@@ -4,10 +4,12 @@
 //! follows the log for the status line.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -17,11 +19,14 @@ use eframe::egui;
 mod history;
 mod icons;
 mod logview;
+mod remote;
 mod theme;
 mod views;
 
 use crate::profiles::{Drive, Favorite, Options, Overrides, Settings, log_dir};
 use crate::reach::{Reach, Schedule};
+use remote::{Request, Wait};
+pub use remote::{cli_connect, cli_disconnect, cli_status};
 
 /// Icon theme name (installed by tools/install-local.sh); the tray also gets pixmaps.
 const ICON: &str = "rmc";
@@ -34,18 +39,16 @@ const HELPERS: &[(&str, &str)] = &[
     ("xdg", "Systembrowser"),
 ];
 
-/// Abstract socket of the running launcher: a second start only asks it to show its window.
+/// Abstract socket of the running launcher: a second start asks it to show its window,
+/// `rmc connect|disconnect|status` send commands (remote.rs).
 const INSTANCE_SOCKET: &str = "rmc-launcher";
 
 /// Binds the instance socket, or tells the running launcher to show itself (`Ok(None)`).
 fn single_instance() -> Result<Option<std::os::unix::net::UnixListener>> {
     use std::io::Write;
-    use std::os::linux::net::SocketAddrExt;
-    use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
+    use std::os::unix::net::{UnixListener, UnixStream};
     // RDPC_INSTANCE (tests): own instance name, so a running launcher is left alone.
-    let base = std::env::var("RDPC_INSTANCE").unwrap_or_else(|_| INSTANCE_SOCKET.into());
-    let name = format!("{base}-{}", unsafe { libc::getuid() });
-    let addr = SocketAddr::from_abstract_name(name.as_bytes())?;
+    let addr = remote::instance_addr()?;
     match UnixListener::bind_addr(&addr) {
         Ok(l) => Ok(Some(l)),
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
@@ -57,12 +60,21 @@ fn single_instance() -> Result<Option<std::os::unix::net::UnixListener>> {
     }
 }
 
-pub fn run() -> Result<()> {
+/// The launcher; `hidden`: start in the tray without a window (`rmc --tray`, autostart).
+pub fn run(hidden: bool) -> Result<()> {
     let Some(listener) = single_instance()? else {
-        println!("Launcher läuft bereits: Fenster wird angezeigt");
+        if !hidden {
+            println!("Launcher läuft bereits: Fenster wird angezeigt");
+        }
         return Ok(());
     };
     let launcher = Rc::new(RefCell::new(Launcher::new(listener)));
+    if hidden && !launcher.borrow_mut().in_tray() {
+        if let Some(t) = launcher.borrow_mut().tray.take() {
+            t.shutdown().wait();
+        }
+        return Ok(());
+    }
     // The window can be closed into the tray: Wayland cannot hide a window, so it is really
     // closed and opened again later (eframe keeps the event loop for repeated runs).
     loop {
@@ -133,9 +145,13 @@ impl eframe::App for Window {
 enum TrayCmd {
     Show,
     Connect(String),
-    /// Disconnect the session of this favorite.
+    /// Disconnect the session of this favorite (or stop waiting for it).
     Disconnect(String),
     Quit,
+    /// `rmc connect|disconnect|status`: the reply line goes back to the caller.
+    Remote(Request, mpsc::Sender<String>),
+    /// Waiting for a favorite ended: reachable (connect now) or time is up.
+    WaitDone(String, bool),
 }
 
 /// The open window's context (None while the launcher lives in the tray only).
@@ -153,6 +169,8 @@ struct Tray {
     favorites: Vec<String>,
     /// Favorites with a running session.
     active: Vec<String>,
+    /// Favorites waiting to become reachable.
+    waiting: Vec<String>,
 }
 
 impl Tray {
@@ -167,6 +185,9 @@ impl ksni::Tray for Tray {
         "rmc".into()
     }
     fn title(&self) -> String {
+        if self.active.is_empty() && !self.waiting.is_empty() {
+            return format!("RMC: wartet auf {}", self.waiting.join(", "));
+        }
         match self.active.as_slice() {
             [] => "RMC".into(),
             [n] => format!("RMC: {n}"),
@@ -212,7 +233,20 @@ impl ksni::Tray for Tray {
                 .into(),
             );
         }
-        if !self.active.is_empty() {
+        for n in &self.waiting {
+            let name = n.clone();
+            m.push(
+                StandardItem {
+                    label: format!("Warten abbrechen: {n}"),
+                    activate: Box::new(move |t: &mut Self| {
+                        t.send(TrayCmd::Disconnect(name.clone()))
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+            );
+        }
+        if !self.active.is_empty() || !self.waiting.is_empty() {
             m.push(ksni::MenuItem::Separator);
         }
         for f in &self.favorites {
@@ -220,7 +254,7 @@ impl ksni::Tray for Tray {
             m.push(
                 StandardItem {
                     label: format!("Verbinden: {f}"),
-                    enabled: !self.active.contains(f),
+                    enabled: !self.active.contains(f) && !self.waiting.contains(f),
                     activate: Box::new(move |t: &mut Self| t.send(TrayCmd::Connect(name.clone()))),
                     ..Default::default()
                 }
@@ -531,11 +565,31 @@ struct Editor {
     /// Defaults being edited (Target::Defaults).
     defaults: Options,
     close_to_tray: bool,
+    /// "Mit der Anmeldung starten" (autostart entry exists).
+    autostart: bool,
     error: Option<String>,
     /// Selected category in the settings page.
     category: usize,
     /// Text of the check intervals while editing ("5, 15, 25").
     reach_text: Option<String>,
+}
+
+// ---- waiting for a favorite ---------------------------------------------------------------------
+
+/// A favorite waiting to answer RDP (automatic connect with "Warten", `rmc connect --wait`).
+struct Waiting {
+    until: Instant,
+    /// Stops the checking thread.
+    cancel: Arc<AtomicBool>,
+}
+
+/// "9:05 min" / "45 s".
+fn format_wait(secs: u64) -> String {
+    if secs >= 60 {
+        format!("{}:{:02} min", secs / 60, secs % 60)
+    } else {
+        format!("{secs} s")
+    }
 }
 
 // ---- reachability ---------------------------------------------------------------------------
@@ -586,6 +640,10 @@ struct Launcher {
     message: Option<String>,
     tray: Option<ksni::blocking::Handle<Tray>>,
     tray_rx: mpsc::Receiver<TrayCmd>,
+    /// Sender of the command channel (threads that wait for a favorite report back here).
+    cmd_tx: mpsc::Sender<TrayCmd>,
+    /// Favorites waiting to answer RDP before connecting.
+    waiting: HashMap<String, Waiting>,
     wake: Wake,
     reach: std::collections::HashMap<String, ReachEntry>,
     /// Start of the check schedule (launcher start, window back from the tray).
@@ -607,17 +665,34 @@ impl Launcher {
             ),
         };
         let (tx, tray_rx) = mpsc::channel();
-        // Second starts (e.g. from the KDE menu) show this launcher.
+        // Second starts (e.g. from the KDE menu) show this launcher; `rmc connect` and friends
+        // send commands (remote.rs).
         {
             let (tx, w) = (tx.clone(), wake_ctx.clone());
             std::thread::spawn(move || {
-                for conn in listener.incoming() {
-                    drop(conn);
-                    let _ = tx.send(TrayCmd::Show);
-                    wake(&w);
+                for conn in listener.incoming().flatten() {
+                    let (tx, w) = (tx.clone(), w.clone());
+                    std::thread::spawn(move || {
+                        remote::serve(conn, |req| {
+                            if req == Request::Ping {
+                                return "ok\tpong".into();
+                            }
+                            if req == Request::Show {
+                                let _ = tx.send(TrayCmd::Show);
+                                wake(&w);
+                                return "ok\tFenster angezeigt".into();
+                            }
+                            let (rtx, rrx) = mpsc::channel();
+                            let _ = tx.send(TrayCmd::Remote(req, rtx));
+                            wake(&w);
+                            rrx.recv_timeout(Duration::from_secs(10))
+                                .unwrap_or_else(|_| "err\tLauncher antwortet nicht".into())
+                        });
+                    });
                 }
             });
         }
+        let cmd_tx = tx.clone();
         // RDPC_NO_TRAY: tests in a virtual display without touching the desktop's tray.
         let tray = if std::env::var_os("RDPC_NO_TRAY").is_some() {
             None
@@ -628,6 +703,7 @@ impl Launcher {
                 wake: wake_ctx.clone(),
                 favorites: settings.favorites.iter().map(|f| f.name.clone()).collect(),
                 active: Vec::new(),
+                waiting: Vec::new(),
             }
             .spawn()
             .map_err(|e| eprintln!("Tray-Symbol nicht verfügbar: {e}"))
@@ -664,6 +740,8 @@ impl Launcher {
             message,
             tray,
             tray_rx,
+            cmd_tx,
+            waiting: HashMap::new(),
             wake: wake_ctx,
             quit: false,
             test_closed: false,
@@ -676,7 +754,11 @@ impl Launcher {
             .find(|f| f.connect_on_start)
             .cloned()
         {
-            l.connect(f, false);
+            if f.connect_wait > 0 {
+                l.start_wait(&f, f.connect_wait);
+            } else {
+                l.connect(f, false);
+            }
         }
         // RDPC_TEST_PAGE=history|log|settings: start page (screenshots in tests).
         l.page = match std::env::var("RDPC_TEST_PAGE").as_deref() {
@@ -720,6 +802,7 @@ impl Launcher {
             fav,
             defaults: self.settings.defaults.clone(),
             close_to_tray: self.settings.close_to_tray(),
+            autostart: crate::desktop::autostart_enabled(),
             error: None,
             category,
             reach_text: None,
@@ -817,6 +900,10 @@ impl Launcher {
                 Ok(TrayCmd::Show) => return true,
                 Ok(TrayCmd::Connect(n)) => self.connect_by_name(&n),
                 Ok(TrayCmd::Disconnect(n)) => self.disconnect(&n),
+                Ok(TrayCmd::Remote(req, reply)) => {
+                    let _ = reply.send(self.remote(req));
+                }
+                Ok(TrayCmd::WaitDone(n, reached)) => self.wait_done(&n, reached),
                 Ok(TrayCmd::Quit) | Err(mpsc::RecvTimeoutError::Disconnected) => return false,
                 Err(mpsc::RecvTimeoutError::Timeout) => self.poll_session(),
             }
@@ -847,9 +934,12 @@ impl Launcher {
                 .filter(|s| s.running())
                 .map(|s| s.fav.name.clone())
                 .collect();
+            let mut waiting: Vec<String> = self.waiting.keys().cloned().collect();
+            waiting.sort();
             t.update(|tray| {
                 tray.favorites = favorites;
                 tray.active = active;
+                tray.waiting = waiting;
             });
         }
     }
@@ -867,6 +957,7 @@ impl Launcher {
     }
 
     fn disconnect(&mut self, name: &str) {
+        self.cancel_wait(name);
         for s in self.sessions.iter_mut().filter(|s| s.fav.name == name) {
             s.stop();
         }
@@ -920,6 +1011,7 @@ impl Launcher {
         match spawn(&fav, &self.settings.defaults, adhoc, password.as_deref()) {
             Ok((mut child, log)) => {
                 self.message = None;
+                self.cancel_wait(&fav.name);
                 let stdin = child.stdin.take();
                 self.dismiss(&fav.name);
                 self.history.push(history::Entry {
@@ -965,6 +1057,228 @@ impl Launcher {
         }
     }
 
+    /// Waits (in a thread) until the favorite answers RDP, then connects; gives up after `secs`.
+    fn start_wait(&mut self, fav: &Favorite, secs: u64) {
+        self.cancel_wait(&fav.name);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let until = Instant::now() + Duration::from_secs(secs);
+        self.waiting.insert(
+            fav.name.clone(),
+            Waiting {
+                until,
+                cancel: cancel.clone(),
+            },
+        );
+        let (host, port) = fav.host_port();
+        let (name, tx, w) = (fav.name.clone(), self.cmd_tx.clone(), self.wake.clone());
+        std::thread::spawn(move || {
+            let reached = loop {
+                if cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                if crate::reach::probe(&host, port) == Reach::Rdp {
+                    break true;
+                }
+                if Instant::now() >= until {
+                    break false;
+                }
+                // next check in 5 s
+                for _ in 0..20 {
+                    if cancel.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+            };
+            let _ = tx.send(TrayCmd::WaitDone(name, reached));
+            wake(&w);
+        });
+        self.update_tray();
+    }
+
+    /// Stops waiting for a favorite; whether it was waiting.
+    fn cancel_wait(&mut self, name: &str) -> bool {
+        match self.waiting.remove(name) {
+            Some(w) => {
+                w.cancel.store(true, Ordering::Relaxed);
+                self.update_tray();
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn wait_done(&mut self, name: &str, reached: bool) {
+        if self.waiting.remove(name).is_none() {
+            return; // cancelled meanwhile
+        }
+        self.update_tray();
+        if reached {
+            self.connect_by_name(name);
+        } else {
+            self.message = Some(format!(
+                "„{name}“ war nicht erreichbar, automatisches Verbinden abgebrochen."
+            ));
+        }
+    }
+
+    /// Favorites waiting to become reachable, with the seconds left (sorted by name).
+    fn waiting_list(&self) -> Vec<(String, u64)> {
+        let now = Instant::now();
+        let mut v: Vec<(String, u64)> = self
+            .waiting
+            .iter()
+            .map(|(n, w)| (n.clone(), w.until.saturating_duration_since(now).as_secs()))
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// A request of `rmc connect|disconnect|status` (remote.rs); returns the reply line.
+    fn remote(&mut self, req: Request) -> String {
+        match req {
+            Request::Ping => "ok\tpong".into(),
+            Request::Show => "ok\tFenster angezeigt".into(),
+            Request::Connect { name, wait } => {
+                let Some(fav) = self.settings.find(&name).cloned() else {
+                    return format!("err\tFavorit „{name}“ nicht gefunden");
+                };
+                if self.running_of(&name).is_some() {
+                    return format!("ok\t„{name}“ ist bereits verbunden");
+                }
+                if let Some(w) = self.waiting.get(&name) {
+                    let left = w.until.saturating_duration_since(Instant::now()).as_secs();
+                    return format!(
+                        "ok\tWartet bereits auf „{name}“ (noch {})",
+                        format_wait(left)
+                    );
+                }
+                let secs = match wait {
+                    Wait::No => 0,
+                    Wait::Default if fav.connect_wait > 0 => fav.connect_wait,
+                    Wait::Default => remote::DEFAULT_WAIT_SECS,
+                    Wait::Secs(s) => s,
+                };
+                if secs > 0 {
+                    self.start_wait(&fav, secs);
+                    return format!(
+                        "ok\tWarte bis zu {} auf „{name}“, verbinde sobald erreichbar",
+                        format_wait(secs)
+                    );
+                }
+                self.connect(fav, false);
+                if self.running_of(&name).is_some() {
+                    format!("ok\t„{name}“ wird verbunden")
+                } else if self.pw_prompt.as_ref().is_some_and(|p| p.fav.name == name) {
+                    format!("ok\t„{name}“: Passwortabfrage im Launcher")
+                } else {
+                    let why = self.message.clone();
+                    format!(
+                        "err\t{}",
+                        why.unwrap_or_else(|| "Verbinden fehlgeschlagen".into())
+                    )
+                }
+            }
+            Request::Disconnect { name } => {
+                let known = self.settings.find(&name).is_some();
+                let running = self.running_of(&name).is_some();
+                let waited = self.waiting.contains_key(&name);
+                self.disconnect(&name);
+                if running {
+                    format!("ok\t„{name}“ wird getrennt")
+                } else if waited {
+                    format!("ok\tWarten auf „{name}“ abgebrochen")
+                } else if known || self.sessions.iter().any(|s| s.fav.name == name) {
+                    format!("ok\t„{name}“ ist nicht verbunden")
+                } else {
+                    format!("err\tFavorit „{name}“ nicht gefunden")
+                }
+            }
+            Request::DisconnectAll => {
+                let names: Vec<String> = self
+                    .sessions
+                    .iter()
+                    .filter(|s| s.running())
+                    .map(|s| s.fav.name.clone())
+                    .chain(self.waiting.keys().cloned())
+                    .collect();
+                for n in &names {
+                    self.disconnect(n);
+                }
+                if names.is_empty() {
+                    "ok\tKeine Verbindung offen".into()
+                } else {
+                    format!("ok\tGetrennt: {}", names.join(", "))
+                }
+            }
+            Request::Status => format!("ok\t{}", self.status_json()),
+        }
+    }
+
+    /// State for `rmc status` (one line of JSON).
+    fn status_json(&self) -> String {
+        use serde_json::json;
+        let now = Instant::now();
+        let state = |s: &Running| match &s.state {
+            State::Starting => json!({ "state": "starting" }),
+            State::Connected => json!({ "state": "connected" }),
+            State::Reconnecting => json!({ "state": "reconnecting" }),
+            State::Ended(m) => json!({ "state": "ended", "message": m }),
+        };
+        let favorites: Vec<_> = self
+            .settings
+            .favorites
+            .iter()
+            .map(|f| {
+                // the status light, if checked within the last two minutes
+                let reachable = self
+                    .reach
+                    .get(&f.name)
+                    .filter(|e| {
+                        e.checked
+                            .is_some_and(|t| now.duration_since(t) < Duration::from_secs(120))
+                    })
+                    .map(|e| match &e.status {
+                        Reach::Rdp => "rdp",
+                        Reach::NoRdp(_) => "no_rdp",
+                        Reach::Down(_) => "down",
+                        Reach::Unknown => "unknown",
+                    });
+                let session = self.sessions.iter().rev().find(|s| s.fav.name == f.name);
+                json!({
+                    "name": f.name,
+                    "host": f.host,
+                    "reachable": reachable,
+                    "waiting_seconds_left": self
+                        .waiting
+                        .get(&f.name)
+                        .map(|w| w.until.saturating_duration_since(now).as_secs()),
+                    "session": session.map(|s| state(s)["state"].clone()),
+                })
+            })
+            .collect();
+        let sessions: Vec<_> = self
+            .sessions
+            .iter()
+            .map(|s| {
+                let mut v = state(s);
+                v["name"] = json!(s.fav.name);
+                v["host"] = json!(s.fav.host);
+                v["seconds"] = json!(s.started.elapsed().as_secs());
+                v
+            })
+            .collect();
+        json!({
+            "launcher": true,
+            "version": env!("CARGO_PKG_VERSION"),
+            "pid": std::process::id(),
+            "window": self.wake.lock().expect("lock").is_some(),
+            "favorites": favorites,
+            "sessions": sessions,
+        })
+        .to_string()
+    }
+
     fn handle_tray(&mut self, ctx: &egui::Context) {
         while let Ok(cmd) = self.tray_rx.try_recv() {
             match cmd {
@@ -974,6 +1288,10 @@ impl Launcher {
                 }
                 TrayCmd::Connect(n) => self.connect_by_name(&n),
                 TrayCmd::Disconnect(n) => self.disconnect(&n),
+                TrayCmd::Remote(req, reply) => {
+                    let _ = reply.send(self.remote(req));
+                }
+                TrayCmd::WaitDone(n, reached) => self.wait_done(&n, reached),
                 TrayCmd::Quit => {
                     self.quit = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1233,6 +1551,10 @@ impl Launcher {
             Target::Defaults => {
                 self.settings.defaults = ed.defaults.clone();
                 self.settings.close_to_tray = Some(ed.close_to_tray);
+                if ed.autostart != crate::desktop::autostart_enabled() {
+                    crate::desktop::set_autostart(ed.autostart)
+                        .map_err(|e| format!("Autostart: {e:#}"))?;
+                }
             }
             Target::Favorite(idx) => {
                 let mut f = ed.fav.clone();
@@ -1280,6 +1602,10 @@ impl Launcher {
         self.poll_session();
         if let Some(d) = self.reach_tick() {
             ctx.request_repaint_after(d.max(Duration::from_millis(200)));
+        }
+        if !self.waiting.is_empty() {
+            // remaining time in the connections card
+            ctx.request_repaint_after(Duration::from_secs(1));
         }
         if std::mem::take(&mut self.show_requested) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -1421,9 +1747,43 @@ fn editor_ui(
             card(
                 ui,
                 "Beim Start verbinden",
-                "Der Launcher verbindet sich beim Öffnen sofort mit diesem Favoriten.",
+                "Der Launcher verbindet sich beim Start mit diesem Favoriten. Mit „Warten“ verbindet er erst, wenn der Rechner per RDP antwortet, z. B. wenn beide Rechner gleichzeitig hochfahren. Die Wartezeit gilt auch für „rmc connect --wait“.",
                 |ui| {
                     ui.checkbox(&mut ed.fav.connect_on_start, "Automatisch verbinden");
+                    let auto = ed.fav.connect_on_start;
+                    let mut wait = ed.fav.connect_wait > 0;
+                    ui.horizontal(|ui| {
+                        ui.add_space(24.0);
+                        let r = ui.add_enabled(
+                            auto,
+                            egui::Checkbox::new(
+                                &mut wait,
+                                "Erst verbinden, wenn der Rechner erreichbar ist",
+                            ),
+                        );
+                        if r.changed() {
+                            ed.fav.connect_wait = if wait { remote::DEFAULT_WAIT_SECS } else { 0 };
+                        }
+                    });
+                    if wait {
+                        ui.horizontal(|ui| {
+                            ui.add_space(52.0);
+                            ui.add_enabled_ui(auto, |ui| {
+                                ui.label("Höchstens warten");
+                                let mut min = (ed.fav.connect_wait / 60).max(1);
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(&mut min)
+                                            .range(1..=240)
+                                            .suffix(" min"),
+                                    )
+                                    .changed()
+                                {
+                                    ed.fav.connect_wait = min * 60;
+                                }
+                            });
+                        });
+                    }
                 },
             );
             reach_ui(ui, custom, &base, &mut ov, &mut ed.reach_text);
@@ -1435,6 +1795,14 @@ fn editor_ui(
                 "Das X schließt nur das Fenster, der Launcher bleibt als Symbol im Tray (Verbinden, Trennen, Launcher öffnen, Beenden). Aus: Das X beendet den Launcher, eine laufende Sitzung bleibt bestehen.",
                 |ui| {
                     ui.checkbox(&mut ed.close_to_tray, "Beim Schließen ins Tray");
+                },
+            );
+            card(
+                ui,
+                "Mit der Anmeldung starten",
+                "RMC startet nach der Anmeldung am Desktop im Tray, ohne Fenster. Zusammen mit „Automatisch verbinden“ und „Warten“ in einem Favoriten verbindet RMC dann von selbst, sobald der Rechner erreichbar ist.",
+                |ui| {
+                    ui.checkbox(&mut ed.autostart, "Mit der Anmeldung starten (im Tray)");
                 },
             );
             reach_ui(ui, custom, &base, &mut ov, &mut ed.reach_text);

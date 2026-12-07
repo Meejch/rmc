@@ -141,6 +141,10 @@ pub struct Overrides {
     pub reach_stage: Option<u32>,
 }
 
+fn is_zero(v: &u64) -> bool {
+    *v == 0
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Favorite {
@@ -156,6 +160,10 @@ pub struct Favorite {
     /// The launcher connects to this favorite when it starts.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub connect_on_start: bool,
+    /// Wait until the favorite answers RDP before connecting automatically, at most this many
+    /// seconds (0 = connect right away). Also the default of `rmc connect --wait`.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub connect_wait: u64,
     /// Last successful connection (local time, "YYYY-MM-DD HH:MM").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_connected: Option<String>,

@@ -2,6 +2,19 @@
 
 Alle nennenswerten Änderungen an RMC. Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die Versionen folgen [Semantic Versioning](https://semver.org/lang/de/).
 
+## [Unveröffentlicht]
+
+### Hinzugefügt
+
+- **Warten auf den Rechner:** „Automatisch verbinden“ kann warten, bis der Rechner per RDP antwortet (Favorit → Allgemein, mit Höchstdauer). Die Restzeit steht unter „Aktuelle Verbindung“, „Abbrechen“ beendet das Warten.
+- **Steuerung von außen:** `rmc connect <Favorit> [--wait[=Sekunden]]`, `rmc disconnect <Favorit>|--all` und `rmc status` (JSON) steuern den laufenden Launcher, z. B. per SSH aus Home Assistant. Läuft kein Launcher, startet `rmc connect` ihn im Tray, auch aus einer SSH-Sitzung. Befehle nur vom eigenen Benutzer.
+- **Mit der Anmeldung starten:** Einstellung unter Launcher, startet RMC nach der Anmeldung im Tray.
+- `rmc --tray` startet den Launcher ohne Fenster.
+
+### Geändert
+
+- `rmc connect <Favorit>` verbindet jetzt über den Launcher. Die bisherige Sitzung ohne Launcher heißt `rmc connect --standalone <Favorit>`.
+
 ## [1.0.1] – 2026-11-26
 
 ### Hinzugefügt

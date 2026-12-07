@@ -46,7 +46,16 @@ use rdpgfx_model::{Avc444Layout, Rect, SurfaceOp};
 #[command(
     name = "rmc",
     version,
-    about = "RMC – Remote Machine Connect (ohne Argumente: Launcher; rmc connect <Favorit>; rmc install-desktop)"
+    about = "RMC – Remote Machine Connect",
+    after_help = "Weitere Aufrufe:
+  rmc                                  Launcher
+  rmc --tray                           Launcher im Tray starten, ohne Fenster
+  rmc connect <Favorit> [--wait[=S]]   Favorit im Launcher verbinden (startet ihn bei Bedarf);
+                                       --wait: erst wenn erreichbar, höchstens S Sekunden
+  rmc disconnect <Favorit> | --all     trennen (beendet auch ein Warten)
+  rmc status                           Zustand als JSON
+  rmc connect --standalone <Favorit> [Optionen]   Sitzung ohne Launcher
+  rmc install-desktop                  Startmenü-Eintrag anlegen"
 )]
 struct Args {
     #[arg(long, default_value = "127.0.0.1")]
@@ -925,7 +934,11 @@ fn run_headless(args: &Args) -> Result<()> {
     let mut input_started = false;
     let until = args.duration.map(|d| start + Duration::from_secs(d));
     loop {
-        if until.is_some_and(|u| Instant::now() >= u) || client.disconnected.is_some() {
+        // SIGTERM/SIGINT (launcher "Trennen") ends a headless session as well.
+        if until.is_some_and(|u| Instant::now() >= u)
+            || client.disconnected.is_some()
+            || STOP_REQUESTED.load(Ordering::Relaxed)
+        {
             break;
         }
         match rx.recv_timeout(Duration::from_millis(50)) {
@@ -1713,10 +1726,26 @@ fn main() -> Result<()> {
         );
         return Ok(());
     }
-    if argv.len() == 1 {
-        desktop::ensure_for_appimage();
-        return launcher::run();
+    // Remote control of the launcher (launcher/remote.rs).
+    let remote = match argv.get(1).map(String::as_str) {
+        Some("connect") if !argv.iter().any(|a| a == "--standalone") => {
+            Some(launcher::cli_connect(&argv[2..]))
+        }
+        Some("disconnect") => Some(launcher::cli_disconnect(&argv[2..])),
+        Some("status") => Some(launcher::cli_status()),
+        _ => None,
+    };
+    if let Some(r) = remote {
+        std::process::exit(r.unwrap_or_else(|e| {
+            eprintln!("{e:#}");
+            1
+        }));
     }
+    if argv.len() == 1 || (argv.len() == 2 && argv[1] == "--tray") {
+        desktop::ensure_for_appimage();
+        return launcher::run(argv.len() == 2);
+    }
+    let argv: Vec<String> = argv.into_iter().filter(|a| a != "--standalone").collect();
     let mut args = if argv.get(1).map(String::as_str) == Some("connect") {
         let name = argv.get(2).context("usage: rmc connect <favorite>")?;
         let settings = profiles::Settings::load()?;

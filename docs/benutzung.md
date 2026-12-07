@@ -35,6 +35,7 @@ Die Kopfzeile führt zu den vier Bereichen **Verbinden**, **Verlauf**, **Log** u
   | Ring | noch nicht geprüft oder Prüfung abgeschaltet |
 
 - Geprüft wird nach dem Öffnen des Launchers zunächst alle 5 Sekunden, später seltener (einstellbar). „⋮“ → „Erreichbarkeit jetzt prüfen“ beginnt wieder mit dem schnellen Takt. Wie geprüft wird, steht in [sicherheit.md](sicherheit.md).
+- **Beim Start verbinden** (Favorit → Allgemein): „Automatisch verbinden“ verbindet, sobald der Launcher startet. Mit „Erst verbinden, wenn der Rechner erreichbar ist“ wartet er, bis der Rechner per RDP antwortet, höchstens die eingestellte Zeit. Das passt, wenn beide Rechner gleichzeitig hochfahren. Während des Wartens steht unter „Aktuelle Verbindung“ die Restzeit mit „Abbrechen“, am Favoriten „wartet“.
 
 ### Verlauf
 
@@ -53,7 +54,7 @@ Jede Verbindung mit Beginn, Dauer und Ergebnis, dazu „Log anzeigen“ und „E
 
 | Kategorie | Inhalt |
 |---|---|
-| Launcher | Fenster schließen ins Tray, Erreichbarkeitsprüfung, Log-Ordner |
+| Launcher | Fenster schließen ins Tray, mit der Anmeldung starten (im Tray), Erreichbarkeitsprüfung, Log-Ordner |
 | Anzeige | Monitore (Klick in der Vorschau), Primärmonitor, Start im Fenstermodus, Verbindungsleiste angepinnt |
 | Audio & Geräte | Ton, Mikrofon, Kamera |
 | Freigaben | Zwischenablage, Bandbreite für Dateien, Laufwerke (Ordner), Drucker |
@@ -63,7 +64,8 @@ Jede Verbindung mit Beginn, Dauer und Ergebnis, dazu „Log anzeigen“ und „E
 ### Tray
 
 - Das X schließt nur das Fenster, der Launcher bleibt im Tray (abschaltbar). Klick auf das Symbol oder ein erneuter Start öffnet ihn wieder.
-- Das Tray-Menü bietet Trennen je Verbindung, Favorit verbinden, Launcher öffnen und Beenden.
+- Das Tray-Menü bietet Trennen je Verbindung, Warten abbrechen, Favorit verbinden, Launcher öffnen und Beenden.
+- „Mit der Anmeldung starten“ (Einstellungen → Launcher) startet den Launcher nach der Anmeldung am Desktop im Tray, ohne Fenster.
 - Wirklich beendet wird über „Beenden“. Laufende Sitzungen laufen dabei weiter.
 
 ## Anmeldung
@@ -126,10 +128,39 @@ Alle mit Strg+Alt:
 
 Bei aktivem Tastatur-Grab gehen Kombinationen wie Alt+Tab oder die Windows-Taste an Windows statt an den Linux-Desktop.
 
+## Automatisierung
+
+Der laufende Launcher lässt sich von der Kommandozeile steuern, z. B. aus Home Assistant:
+
+```sh
+rmc connect <Favorit>               # Favorit im Launcher verbinden
+rmc connect <Favorit> --wait        # erst verbinden, wenn der Rechner per RDP antwortet
+rmc connect <Favorit> --wait=300    # dabei höchstens 300 Sekunden warten
+rmc disconnect <Favorit>            # trennen, bricht auch ein Warten ab
+rmc disconnect --all                # alle Verbindungen trennen
+rmc status                          # Zustand als JSON
+```
+
+- Läuft kein Launcher, startet `rmc connect` ihn im Tray. Das klappt auch aus einer SSH-Sitzung, solange der Benutzer am Desktop angemeldet ist: Der Launcher startet dann über `systemd-run --user` in der Desktop-Sitzung.
+- `--wait` ohne Zahl nimmt die Wartezeit des Favoriten („Höchstens warten“), sonst 10 Minuten.
+- Der Exit-Code ist 0, wenn der Befehl angenommen wurde, sonst 1 mit einer Meldung. Ob die Verbindung steht, zeigt `rmc status`.
+- `rmc status` liefert u. a. je Favorit `session` (`starting`, `connected`, `reconnecting`, `ended` oder `null`), `waiting_seconds_left` und `reachable` (Ergebnis der Statusleuchte, wenn in den letzten zwei Minuten geprüft).
+- Der Launcher nimmt Befehle nur von Prozessen desselben Benutzers an.
+
+**Beispiel Home Assistant:** Home Assistant entscheidet (Wochentag, Urlaub, Steckdose) und ruft per SSH auf:
+
+```yaml
+shell_command:
+  rmc_verbinden: ssh -i /config/.ssh/rmc benutzer@linux-pc '~/.local/opt/RMC_x86_64.AppImage connect Büro-PC --wait'
+  rmc_trennen: ssh -i /config/.ssh/rmc benutzer@linux-pc '~/.local/opt/RMC_x86_64.AppImage disconnect --all'
+```
+
+Beim AppImage den Pfad zur Datei angeben, bei einer Installation aus den Quellen reicht `rmc`. Der SSH-Schlüssel lässt sich in `~/.ssh/authorized_keys` mit `restrict,command="…"` auf genau einen Befehl beschränken. Begleit-Apps, die eigene Befehle als Knopf in Home Assistant anbieten (z. B. go-hass-agent), funktionieren mit denselben Befehlen ohne SSH.
+
 ## Ohne Launcher
 
 ```sh
-rmc connect <Favorit>               # Sitzung eines Favoriten
+rmc connect --standalone <Favorit>  # Sitzung eines Favoriten ohne Launcher, weitere Optionen dürfen folgen
 rmc --host rechner --user name      # Sitzung ohne Favorit (Passwort aus RDP_PASSWORD)
 rmc --help                          # alle Optionen
 ```

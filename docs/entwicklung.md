@@ -62,6 +62,15 @@ Der End-to-End-Test startet einen FreeRDP-Shadow-Server auf einem unsichtbaren X
 
 Alle Prüfungen müssen bestehen. Die Skripte nutzen FreeRDP aus `FREERDP_PREFIX`. `RMC_E2E_DECODER=vaapi` bzw. `software` prüft eine bestimmte Dekodierung.
 
+Bei Änderungen am Launcher oder an der Steuerung von außen:
+
+```sh
+cargo build --release -p rdp-session --example secret_probe
+tools/test/remote-e2e.sh
+```
+
+Der Test startet `rmc connect --wait` gegen einen noch ausgeschalteten Shadow-Server, schaltet ihn ein und prüft, dass der Launcher (im Tray, isoliert) von selbst verbindet. Danach prüft er `status`, `disconnect`, die Zeitüberschreitung und Fehlerfälle.
+
 ## Oberfläche ohne sichtbare Fenster prüfen
 
 ```sh

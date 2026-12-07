@@ -17,6 +17,7 @@ RMC hält sich an die XDG-Basisverzeichnisse:
 | `~/.local/share/rmc/login/` | Profil des Login-Fensters (Cookies der Entra-Anmeldung) |
 | `~/.local/share/rmc/secrets/` | verschlüsselte Anmeldungen, nur ohne Schlüsselbund (siehe [sicherheit.md](sicherheit.md)) |
 | `~/.cache/rmc/clipboard/` | aus Windows eingefügte Dateien, älter als ein Tag wird beim Start entfernt |
+| `~/.config/autostart/rmc.desktop` | nur mit „Mit der Anmeldung starten“: Launcher im Tray nach der Anmeldung |
 
 Gesetzte Variablen `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_DATA_HOME` und `XDG_CACHE_HOME` werden beachtet.
 
@@ -40,6 +41,7 @@ host = "pc01.example.local"       # optional mit Port: "pc01.example.local:3390"
 user = "benutzer@example.com"     # bei Entra ID die E-Mail-Adresse (UPN)
 entra = true                      # false = Benutzer und Passwort (NLA)
 connect_on_start = false          # beim Start des Launchers verbinden
+connect_wait = 600                # vorher bis zu 600 s warten, bis der Rechner erreichbar ist (0 = nicht warten)
 
 [favorite.overrides]              # eigene Werte dieses Favoriten, sonst gilt [defaults]
 monitors = ["DP-1", "DP-2"]
@@ -91,12 +93,18 @@ Diese Schlüssel gibt es unter `[defaults]` und `[favorite.overrides]`:
 | Aufruf | Wirkung |
 |---|---|
 | `rmc` | Launcher |
-| `rmc connect <Favorit>` | Sitzung eines Favoriten ohne Launcher. Weitere Optionen dürfen folgen. |
+| `rmc --tray` | Launcher im Tray starten, ohne Fenster |
+| `rmc connect <Favorit> [--wait[=Sekunden]]` | Favorit im laufenden Launcher verbinden (startet ihn bei Bedarf), mit `--wait` erst wenn erreichbar |
+| `rmc disconnect <Favorit>` / `--all` | trennen, bricht auch ein Warten ab |
+| `rmc status` | Zustand des Launchers als JSON |
+| `rmc connect --standalone <Favorit>` | Sitzung eines Favoriten ohne Launcher. Weitere Optionen dürfen folgen. |
 | `rmc --host H --user U [--domain D]` | Sitzung ohne Favorit, Passwort aus der Umgebungsvariable `RDP_PASSWORD` |
 | `rmc --host H --user U --aad` | Sitzung mit Entra-ID-Anmeldung |
 | `rmc install-desktop` | Startmenü-Eintrag und Icons für dieses Programm anlegen |
 | `rmc --probe-gpu [--decoder X]` | zeigt, welche Dekodierung und welches Vulkan-Gerät hier genutzt würden |
 | `rmc … --decoder vaapi` | feste Dekodierung für diese Sitzung |
+
+Mehr zur Steuerung von außen in [benutzung.md](benutzung.md#automatisierung).
 
 Umgebungsvariablen:
 

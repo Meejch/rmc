@@ -34,6 +34,13 @@
 - Dabei schickt er den ersten Schritt der RDP-Aushandlung (X.224 Connection Request) und wertet die Antwort aus. Es findet keine Anmeldung statt.
 - Auf dem Zielrechner kann das als kurze, abgebrochene Verbindung im Ereignisprotokoll erscheinen.
 - Abschaltbar ist die Prüfung zentral und je Favorit (`reach_check`).
+- Beim Warten auf einen Rechner (`connect_wait`, `rmc connect --wait`) wird auf dieselbe Weise alle 5 Sekunden geprüft.
+
+## Steuerung von außen
+
+- `rmc connect`, `rmc disconnect` und `rmc status` sprechen den laufenden Launcher über einen lokalen Unix-Socket an. Es gibt keinen Netzwerk-Port.
+- Der Launcher prüft die Benutzerkennung des aufrufenden Prozesses (`SO_PEERCRED`) und nimmt nur Befehle desselben Benutzers an.
+- Von einem anderen Rechner aus, etwa Home Assistant, geht die Steuerung nur über einen Weg, der sich als dieser Benutzer anmeldet, z. B. SSH mit Schlüssel.
 
 ## Logs und Verlauf
 

@@ -35,6 +35,10 @@ fn cache_base() -> PathBuf {
 pub fn config_dir() -> PathBuf {
     config_base().join(APP)
 }
+/// XDG autostart directory (programs started with the desktop login).
+pub fn autostart_dir() -> PathBuf {
+    config_base().join("autostart")
+}
 pub fn state_dir() -> PathBuf {
     state_base().join(APP)
 }

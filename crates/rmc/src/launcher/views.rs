@@ -353,6 +353,35 @@ impl Launcher {
                     });
                 ui.add_space(8.0);
             }
+            let waiting = self.waiting_list();
+            for (name, left) in &waiting {
+                egui::Frame::new()
+                    .fill(theme::CARD_HI)
+                    .corner_radius(8)
+                    .inner_margin(egui::Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.add(
+                                egui::Label::new(format!(
+                                    "Warte auf „{name}“: verbinde, sobald erreichbar (noch {})",
+                                    super::format_wait(*left)
+                                ))
+                                .truncate(),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui.button("Abbrechen").clicked() {
+                                    acts.push(Act::Disconnect(name.clone()));
+                                }
+                            });
+                        });
+                    });
+                ui.add_space(8.0);
+            }
+            if self.sessions.is_empty() && !waiting.is_empty() {
+                return;
+            }
             if self.sessions.is_empty() {
                 ui.add_space(24.0);
                 ui.vertical_centered(|ui| {
@@ -513,7 +542,13 @@ impl Launcher {
                                                 ui.spacing_mut().item_spacing.y = 2.0;
                                                 ui.horizontal(|ui| {
                                                     let name_w = ui.available_width()
-                                                        - if live.is_some() { 90.0 } else { 0.0 };
+                                                        - if live.is_some()
+                                                            || self.waiting.contains_key(&f.name)
+                                                        {
+                                                            90.0
+                                                        } else {
+                                                            0.0
+                                                        };
                                                     ui.scope(|ui| {
                                                         ui.set_max_width(name_w.max(60.0));
                                                         ui.add(
@@ -528,6 +563,12 @@ impl Launcher {
                                                     if let Some(s) = live {
                                                         let (t, c) = state_short(s);
                                                         ui.label(RichText::new(t).small().color(c));
+                                                    } else if self.waiting.contains_key(&f.name) {
+                                                        ui.label(
+                                                            RichText::new("wartet")
+                                                                .small()
+                                                                .color(theme::WEAK),
+                                                        );
                                                     }
                                                 });
                                                 let sub = if f.user.is_empty() {
@@ -1012,9 +1053,16 @@ impl Launcher {
         if defaults {
             // the settings page applies every change right away
             let changed = ed.defaults != self.settings.defaults
-                || Some(ed.close_to_tray) != self.settings.close_to_tray;
-            if changed && self.apply_editor(&ed).is_ok() {
-                self.save();
+                || Some(ed.close_to_tray) != self.settings.close_to_tray
+                || ed.autostart != crate::desktop::autostart_enabled();
+            if changed {
+                match self.apply_editor(&ed) {
+                    Ok(()) => self.save(),
+                    Err(e) => {
+                        self.message = Some(e);
+                        ed.autostart = crate::desktop::autostart_enabled();
+                    }
+                }
             }
             if self.page == Page::Settings {
                 self.editor = Some(ed);
