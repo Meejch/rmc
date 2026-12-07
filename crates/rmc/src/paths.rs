@@ -7,7 +7,7 @@
 //!   (encrypted fallback store)
 //! - `~/.cache/rmc/`: `clipboard/` (files pasted from Windows)
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const APP: &str = "rmc";
 
@@ -35,6 +35,15 @@ fn cache_base() -> PathBuf {
 pub fn config_dir() -> PathBuf {
     config_base().join(APP)
 }
+/// A path for display: "~/…" inside the home directory.
+pub fn display(p: &Path) -> String {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    match home.as_deref().and_then(|h| p.strip_prefix(h).ok()) {
+        Some(rest) if !rest.as_os_str().is_empty() => format!("~/{}", rest.display()),
+        _ => p.display().to_string(),
+    }
+}
+
 /// XDG autostart directory (programs started with the desktop login).
 pub fn autostart_dir() -> PathBuf {
     config_base().join("autostart")

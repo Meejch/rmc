@@ -78,7 +78,9 @@ tools/ui/nested-shot.sh bild.png 5 1300x900 -- target/release/rmc            # L
 tools/ui/shadow-shot.sh bild.png 8 --name Test                                # Sitzung gegen den Shadow-Server
 ```
 
-Beide starten einen verschachtelten KWin (virtuelles Backend, eigener D-Bus) und machen nach der angegebenen Zeit einen Screenshot. Auf dem echten Desktop erscheint nichts.
+Beide starten einen verschachtelten KWin (virtuelles Backend, eigener D-Bus) und machen nach der angegebenen Zeit einen Screenshot. Auf dem echten Desktop erscheint nichts. `SOURCE_PPM=<bild.ppm>` setzt bei `shadow-shot.sh` das Bild des Server-Desktops.
+
+Die Bilder der Dokumentation (`docs/images/`) erzeugt `tools/ui/doc-shots.sh` mit Demo-Daten: Platzhalter-Favoriten, eine verbundene Testsitzung, Demo-Drucker, CPU-Dekodierung und Software-Vulkan, damit keine eigene Hardware auf den Bildern erscheint.
 
 Testschalter (Umgebungsvariablen):
 
@@ -131,7 +133,7 @@ Gebaute Bibliotheken werden in `target/appimage/cache` zwischengespeichert. Ein 
 
 ## Releases
 
-1. Version in `Cargo.toml` setzen, `CHANGELOG.md` ergänzen, Commit.
+1. Version in `Cargo.toml` setzen, `CHANGELOG.md` ergänzen, Dateinamen in `docs/installation.md` anpassen, bei sichtbaren Änderungen `tools/ui/doc-shots.sh` ausführen, Commit.
 2. Tag `v<Version>` setzen und pushen.
 3. `tools/appimage/build.sh`, dann AppImage und Quellarchiv mit `gh release create v<Version> …` veröffentlichen. Die Release-Notizen kommen aus dem CHANGELOG.
 

@@ -1812,7 +1812,7 @@ fn editor_ui(
                 "Jede Sitzung schreibt ein Log; die letzten 20 werden aufbewahrt.",
                 |ui| {
                     ui.horizontal(|ui| {
-                        ui.monospace(log_dir().display().to_string());
+                        ui.monospace(crate::paths::display(&log_dir()));
                         if ui.small_button("Öffnen").clicked() {
                             let _ = std::fs::create_dir_all(log_dir());
                             let _ = Command::new("xdg-open").arg(log_dir()).spawn();

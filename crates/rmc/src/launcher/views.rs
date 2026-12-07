@@ -932,7 +932,7 @@ impl Launcher {
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if theme::button(ui, Some(Icon::Folder), "Ordner", Kind::Secondary, 0.0)
-                        .on_hover_text(crate::paths::log_dir().display().to_string())
+                        .on_hover_text(crate::paths::display(&crate::paths::log_dir()))
                         .clicked()
                     {
                         let _ = std::fs::create_dir_all(crate::paths::log_dir());

@@ -3,6 +3,8 @@
 # after <seconds> (tools/ui/nested-shot.sh). For checking the bar and overlays.
 #
 #   tools/ui/shadow-shot.sh <out.png> <seconds> [rmc args...]
+#
+# SOURCE_PPM=<file.ppm>: picture of the server desktop (default: synthetic test picture).
 set -euo pipefail
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 PREFIX=${FREERDP_PREFIX:-$HOME/.local/opt/freerdp-rmc}
@@ -14,7 +16,11 @@ trap cleanup EXIT INT TERM
 cd "$REPO"
 Xvfb "$DISP" -screen 0 1600x896x24 -nolisten tcp >/dev/null 2>&1 & PIDS+=($!)
 sleep 1
-target/release/gen-fixtures still "$TMP/source.ppm" --width 1600 --height 896 >/dev/null
+if [[ -n "${SOURCE_PPM:-}" ]]; then
+	cp "$SOURCE_PPM" "$TMP/source.ppm"
+else
+	target/release/gen-fixtures still "$TMP/source.ppm" --width 1600 --height 896 >/dev/null
+fi
 DISPLAY="$DISP" target/xprobe/xprobe "$TMP/source.ppm" >/dev/null 2>&1 & PIDS+=($!)
 PW=$(head -c 24 /dev/urandom | base64 | tr -d '/+=' | head -c 20)
 "$PREFIX/bin/winpr-hash" -u rdptest -p "$PW" -f sam >"$TMP/sam"
